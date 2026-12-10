@@ -19,9 +19,9 @@ jobs:
     name: Build Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
-
     env:
       CI: true
+      HAS_RELEASE_SIGNING: ${{ secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' && secrets.KEYSTORE_PATH != '' }}
 
     steps:
       - name: Checkout repository
@@ -42,13 +42,11 @@ jobs:
       - name: Verify build environment
         run: |
           java -version
+          chmod +x ./gradlew
           ./gradlew --version
           test -f settings.gradle.kts -o -f settings.gradle
           test -f app/build.gradle.kts -o -f app/build.gradle
-          chmod +x ./gradlew
 
-      # Build the installable debug APK first. This step does not depend on
-      # signing secrets, so every normal push can produce an APK.
       - name: Build Debug APK
         shell: bash
         run: |
@@ -66,13 +64,10 @@ jobs:
           echo "## Debug APK" >> "$GITHUB_STEP_SUMMARY"
           echo "APK generated successfully: `$APK`" >> "$GITHUB_STEP_SUMMARY"
 
-      # Optional signed release build. Secrets are first copied to env vars;
-      # GitHub does not allow secrets.* directly in an if expression.
       - name: Build signed Release APK (optional)
         if: ${{ env.HAS_RELEASE_SIGNING == 'true' }}
         shell: bash
         env:
-          HAS_RELEASE_SIGNING: ${{ secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' && secrets.KEYSTORE_PATH != '' }}
           KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
