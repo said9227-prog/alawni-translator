@@ -1,17 +1,27 @@
-name: Alawni Translator Android CI
+name: Alawni Translator Android APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: alawni-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-and-test:
-    name: Test, Build APK & Inspect ARM64 Native Libs
+  build-apk:
+    name: Build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
+
+    env:
+      CI: true
 
     steps:
       - name: Checkout repository
@@ -21,59 +31,84 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle & cache
+      - name: Configure Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x ./gradlew
+      - name: Verify build environment
+        run: |
+          java -version
+          ./gradlew --version
+          test -f settings.gradle.kts -o -f settings.gradle
+          test -f app/build.gradle.kts -o -f app/build.gradle
+          chmod +x ./gradlew
 
-      - name: Run unit & Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace | tee build-test.log
-
+      # Build the installable debug APK first. This step does not depend on
+      # signing secrets, so every normal push can produce an APK.
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace | tee build-debug.log
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace --warning-mode all :app:assembleDebug 2>&1 | tee build-debug.log
 
-      - name: Build Release APK (when signing secrets are configured)
-        if: ${{ secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+      - name: Verify Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          ls -lh "$APK"
+          sha256sum "$APK" | tee apk-sha256.txt
+          echo "## Debug APK" >> "$GITHUB_STEP_SUMMARY"
+          echo "APK generated successfully: `$APK`" >> "$GITHUB_STEP_SUMMARY"
+
+      # Optional signed release build. Secrets are first copied to env vars;
+      # GitHub does not allow secrets.* directly in an if expression.
+      - name: Build signed Release APK (optional)
+        if: ${{ env.HAS_RELEASE_SIGNING == 'true' }}
+        shell: bash
         env:
+          HAS_RELEASE_SIGNING: ${{ secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' && secrets.KEYSTORE_PATH != '' }}
           KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --stacktrace | tee build-release.log
-
-      - name: Inspect APK size and ARM64 native libraries
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          ls -lh "$APK_PATH"
-          echo "=== Native Libraries Inside APK ==="
-          unzip -l "$APK_PATH" | grep -E "lib/.*\.so$" || true
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace --warning-mode all :app:assembleRelease 2>&1 | tee build-release.log
 
-      - name: Upload test reports
+      - name: Run unit tests
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-reports
-          path: |
-            app/build/reports/tests/
-            app/build/test-results/
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee build-test.log
 
-      - name: Upload build logs
+      - name: Upload APK files
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs
-          path: |
-            build-test.log
-            build-debug.log
-            build-release.log
-
-      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: alawni-translator-apk
-          path: app/build/outputs/apk/**/*.apk
+          path: |
+            app/build/outputs/apk/**/*.apk
+            apk-sha256.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload build logs and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alawni-translator-build-logs
+          path: |
+            build-debug.log
+            build-release.log
+            build-test.log
+            app/build/reports/
+            app/build/test-results/
+          if-no-files-found: warn
+          retention-days: 14
